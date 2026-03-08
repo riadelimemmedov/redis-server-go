@@ -88,31 +88,16 @@ func handleConnection(conn net.Conn) {
 
 		switch command {
 		case "PING":
-			conn.Write([]byte("+PONG\r\n"))
+			fmt.Fprintf(conn, "+PONG\r\n")
 		case "ECHO":
 			if len(args) < 2 {
-				conn.Write([]byte("-ERR wrong number of arguments for 'echo' command\r\n"))
+				fmt.Fprintf(conn, "-ERR wrong number of arguments for 'echo' command\r\n")
 				continue
 			}
 			msg := args[1]
-			resp := fmt.Sprintf("$%d\r\n%s\r\n", len(msg), msg)
-			conn.Write([]byte(resp))
+			fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(msg), msg)
 		default:
-			conn.Write([]byte(fmt.Sprintf("-ERR unknown command '%s'\r\n", command)))
-		}
-
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			logger.Info("client disconnected", zap.String("addr", conn.RemoteAddr().String()))
-			break
-		}
-		line = strings.TrimSpace(line)
-		if line == "PING" {
-			_, err = conn.Write([]byte("+PONG\r\n"))
-			if err != nil {
-				logger.Error("failed to write response", zap.Error(err))
-				break
-			}
+			fmt.Fprintf(conn, "-ERR unknown command '%s'\r\n", command)
 		}
 	}
 }
