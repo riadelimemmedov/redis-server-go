@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"net"
 	"os"
+	"strings"
 
 	"go.uber.org/zap"
 )
@@ -25,18 +26,20 @@ func handleConnection(conn net.Conn) {
 
 	reader := bufio.NewReader(conn)
 	for {
-		_, err := reader.ReadString('\n')
+		line, err := reader.ReadString('\n')
 		if err != nil {
 			logger.Info("client disconnected", zap.String("addr", conn.RemoteAddr().String()))
 			break
 		}
-		_, err = conn.Write([]byte("+PONG\r\n"))
-		if err != nil {
-			logger.Error("failed to write response", zap.Error(err))
-			break
+		line = strings.TrimSpace(line)
+		if line == "PING" {
+			_, err = conn.Write([]byte("+PONG\r\n"))
+			if err != nil {
+				logger.Error("failed to write response", zap.Error(err))
+				break
+			}
 		}
 	}
-
 }
 
 func main() {
