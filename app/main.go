@@ -1,29 +1,62 @@
 package main
 
 import (
-	"fmt"
+	"bufio"
 	"net"
 	"os"
+
+	"go.uber.org/zap"
 )
 
-// Ensures gofmt doesn't remove the "net" and "os" imports in stage 1 (feel free to remove this!)
-var _ = net.Listen
-var _ = os.Exit
+var logger *zap.Logger
+
+func initLogger() *zap.Logger {
+	l, err := zap.NewProduction()
+	if err != nil {
+		os.Exit(1)
+	}
+	return l
+}
+
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	logger.Info("new client connected", zap.String("addr", conn.RemoteAddr().String()))
+
+	reader := bufio.NewReader(conn)
+	for {
+		_, err := reader.ReadString('\n')
+		if err != nil {
+			logger.Info("client disconnected", zap.String("addr", conn.RemoteAddr().String()))
+			break
+		}
+		_, err = conn.Write([]byte("+PONG\r\n"))
+		if err != nil {
+			logger.Error("failed to write response", zap.Error(err))
+			break
+		}
+	}
+
+}
 
 func main() {
-	// You can use print statements as follows for debugging, they'll be visible when running tests.
-	fmt.Println("Logs from your program will appear here!")
+	logger = initLogger()
+	defer logger.Sync()
 
-	// Uncomment the code below to pass the first stage
+	logger.Info("starting redis server on port 6379")
 
 	l, err := net.Listen("tcp", "0.0.0.0:6379")
 	if err != nil {
-		fmt.Println("Failed to bind to port 6379")
-		os.Exit(1)
+		logger.Fatal("failed to bind to port 6379", zap.Error(err))
 	}
-	_, err = l.Accept()
-	if err != nil {
-		fmt.Println("Error accepting connection: ", err.Error())
-		os.Exit(1)
+
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			logger.Error("error accepting connection", zap.Error(err))
+			continue
+		}
+		go handleConnection(conn)
 	}
+
 }
