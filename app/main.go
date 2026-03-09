@@ -8,12 +8,18 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"go.uber.org/zap"
 )
 
+type StoreEntry struct {
+	value     string
+	expiresAt time.Time
+}
+
 var logger *zap.Logger
-var store = make(map[string]string)
+var store = make(map[string]StoreEntry)
 var mu sync.RWMutex
 
 func initLogger() *zap.Logger {
@@ -22,6 +28,23 @@ func initLogger() *zap.Logger {
 		os.Exit(1)
 	}
 	return l
+}
+
+// RESP response formatters
+func writeSimpleString(conn net.Conn, msg string) {
+	fmt.Fprintf(conn, "+%s\r\n", msg)
+}
+
+func writeBulkString(conn net.Conn, msg string) {
+	fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(msg), msg)
+}
+
+func writeNullBulkString(conn net.Conn) {
+	fmt.Fprintf(conn, "$-1\r\n")
+}
+
+func writeError(conn net.Conn, msg string) {
+	fmt.Fprintf(conn, "-ERR %s\r\n", msg)
 }
 
 // parseRESP reads a full RESP command and returns slice of strings
@@ -91,43 +114,74 @@ func handleConnection(conn net.Conn) {
 
 		switch command {
 		case "PING":
-			fmt.Fprintf(conn, "+PONG\r\n")
+			writeSimpleString(conn, "PONG")
 		case "ECHO":
 			if len(args) < 2 {
-				fmt.Fprintf(conn, "-ERR wrong number of arguments for 'echo' command\r\n")
+				writeError(conn, "wrong number of arguments for 'echo' command")
 				continue
 			}
 			msg := args[1]
-			fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(msg), msg)
+			writeBulkString(conn, msg)
 		case "SET":
 			if len(args) < 3 {
-				fmt.Fprintf(conn, "-ERR wrong number of arguments for 'set' command\r\n")
+				writeError(conn, "wrong number of arguments for 'set' command")
 				continue
 			}
 			key, value := args[1], args[2]
+			entry := StoreEntry{value: value}
+
+			if len(args) >= 5 {
+				option := strings.ToUpper(args[3])
+				ttl, err := strconv.Atoi(args[4])
+				if err != nil {
+					writeError(conn, "invalid expiry time")
+				}
+
+				switch option {
+				case "PX":
+					entry.expiresAt = time.Now().Add(time.Duration(ttl) * time.Millisecond)
+				case "EX":
+					entry.expiresAt = time.Now().Add(time.Duration(ttl) * time.Second)
+				default:
+					writeError(conn, fmt.Sprintf("unknown option '%s'", option))
+					continue
+				}
+			}
+
 			mu.Lock()
-			store[key] = value
+			store[key] = entry
 			mu.Unlock()
-			fmt.Fprintf(conn, "+OK\r\n")
-			logger.Info("SET", zap.String("key", key), zap.String("value", value))
+			logger.Info("SET", zap.String("key", key), zap.String("value", value), zap.Time("expiresAt", entry.expiresAt))
+			writeSimpleString(conn, "OK")
+
 		case "GET":
 			if len(args) < 2 {
-				fmt.Fprintf(conn, "-ERR wrong number of arguments for 'set' command\r\n")
+				writeError(conn, "wrong number of arguments for 'get' command")
 				continue
 			}
 			key := args[1]
 			mu.RLock()
-			value, exists := store[key]
+			entry, exists := store[key]
 			mu.RUnlock()
+
 			if !exists {
-				fmt.Fprintf(conn, "$-1\r\n") // null bulk string
-			} else {
-				fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(value), value)
+				writeNullBulkString(conn)
+				continue
 			}
-			logger.Info("GET", zap.String("key", key), zap.String("value", value))
+
+			if !entry.expiresAt.IsZero() && time.Now().After(entry.expiresAt) {
+				mu.Lock()
+				delete(store, key)
+				mu.Unlock()
+				writeNullBulkString(conn)
+				logger.Info("GET expired key", zap.String("key", key))
+				continue
+			}
+			writeBulkString(conn, entry.value)
+			logger.Info("GET", zap.String("key", key), zap.String("value", entry.value))
 
 		default:
-			fmt.Fprintf(conn, "-ERR unknown command '%s'\r\n", command)
+			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
 		}
 	}
 }
