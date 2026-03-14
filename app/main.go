@@ -60,6 +60,12 @@ func writeInteger(conn net.Conn, n int) {
 	fmt.Fprintf(conn, ":%d\r\n", n)
 }
 
+func writeArray(conn net.Conn, elements []string) {
+	fmt.Fprintf(conn, "*%d\r\n", len(elements))
+	for _, el := range elements {
+		writeBulkString(conn, el)
+	}
+}
 
 // parseRESP reads a full RESP command and returns slice of strings
 // e.g. ["ECHO", "hey"] or ["PING"]
@@ -229,6 +235,50 @@ func handleConnection(conn net.Conn) {
 			mu.Unlock()
 			logger.Info("RPUSH", zap.String("key", key), zap.Int("length", len(entry.list)))
 			writeInteger(conn, len(entry.list))
+
+		case "LRANGE":
+			if len(args) < 4 {
+				writeError(conn, "wrong number of arguments for 'lrange' command")
+				continue
+			}
+
+			key := args[1]
+			start, err := strconv.Atoi(args[2])
+			if err != nil {
+				writeError(conn, "invalid start index")
+				continue
+			}
+			stop, err := strconv.Atoi(args[3])
+			if err != nil {
+				writeError(conn, "invalid end indexs")
+				continue
+			}
+
+			mu.Lock()
+			entry, exists := store[key]
+			if !exists {
+				writeArray(conn, []string{})
+			}
+
+			length := len(entry.list)
+
+			if start >= length {
+				writeArray(conn, []string{})
+				continue
+			}
+
+			if stop >= length {
+				stop = length - 1
+			}
+
+			if start > stop {
+				writeArray(conn, []string{})
+				continue
+			}
+
+			// slice the list — stop+1 because Go slices are exclusive at end
+			writeArray(conn, entry.list[start:stop+1])
+			logger.Info("LRANGE", zap.String("key", key), zap.Int("start", start), zap.Int("stop", stop))
 
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
