@@ -57,8 +57,9 @@ func writeError(conn net.Conn, msg string) {
 }
 
 func writeInteger(conn net.Conn, n int) {
-	fmt.Fprintf(conn, ":d\r\n", n)
+	fmt.Fprintf(conn, ":%d\r\n", n)
 }
+
 
 // parseRESP reads a full RESP command and returns slice of strings
 // e.g. ["ECHO", "hey"] or ["PING"]
