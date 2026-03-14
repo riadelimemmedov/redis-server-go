@@ -13,8 +13,17 @@ import (
 	"go.uber.org/zap"
 )
 
+type EntryType string
+
+const (
+	StringEntry EntryType = "string"
+	ListEntry   EntryType = "list"
+)
+
 type StoreEntry struct {
+	entryType EntryType
 	value     string
+	list      []string
 	expiresAt time.Time
 }
 
@@ -45,6 +54,10 @@ func writeNullBulkString(conn net.Conn) {
 
 func writeError(conn net.Conn, msg string) {
 	fmt.Fprintf(conn, "-ERR %s\r\n", msg)
+}
+
+func writeInteger(conn net.Conn, n int) {
+	fmt.Fprintf(conn, ":d\r\n", n)
 }
 
 // parseRESP reads a full RESP command and returns slice of strings
@@ -128,7 +141,7 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 			key, value := args[1], args[2]
-			entry := StoreEntry{value: value}
+			entry := StoreEntry{entryType: StringEntry, value: value}
 
 			if len(args) >= 5 {
 				option := strings.ToUpper(args[3])
@@ -169,6 +182,11 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 
+			if entry.entryType != StringEntry {
+				writeError(conn, "WRONGTYPE Operation against a key holding the wrong kind of value")
+				continue
+			}
+
 			if !entry.expiresAt.IsZero() && time.Now().After(entry.expiresAt) {
 				mu.Lock()
 				delete(store, key)
@@ -179,6 +197,37 @@ func handleConnection(conn net.Conn) {
 			}
 			writeBulkString(conn, entry.value)
 			logger.Info("GET", zap.String("key", key), zap.String("value", entry.value))
+
+		case "RPUSH":
+			if len(args) < 3 {
+				writeError(conn, "wrong number of arguments for 'rpush' command")
+				continue
+			}
+			key := args[1]
+			elements := args[2:]
+
+			mu.Lock()
+			entry, exists := store[key]
+			if !exists {
+				//create new list
+				entry = StoreEntry{
+					entryType: ListEntry,
+					list:      []string{},
+				}
+			}
+
+			if entry.entryType != ListEntry {
+				mu.Unlock()
+				writeError(conn, "WRONGTYPE Operation against a key holding the wrong kind of value")
+				continue
+			}
+
+			//append all elements to right
+			entry.list = append(entry.list, elements...)
+			store[key] = entry
+			mu.Unlock()
+			logger.Info("RPUSH", zap.String("key", key), zap.Int("length", len(entry.list)))
+			writeInteger(conn, len(entry.list))
 
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
