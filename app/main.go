@@ -254,15 +254,18 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 
-			mu.Lock()
+			mu.RLock()
 			entry, exists := store[key]
 			if !exists {
+				mu.RUnlock()
 				writeArray(conn, []string{})
+				continue
 			}
 
 			length := len(entry.list)
 
 			if start >= length {
+				mu.RUnlock()
 				writeArray(conn, []string{})
 				continue
 			}
@@ -272,12 +275,15 @@ func handleConnection(conn net.Conn) {
 			}
 
 			if start > stop {
+				mu.RUnlock()
 				writeArray(conn, []string{})
 				continue
 			}
 
 			// slice the list — stop+1 because Go slices are exclusive at end
-			writeArray(conn, entry.list[start:stop+1])
+			result := entry.list[start : stop+1]
+			mu.RUnlock()
+			writeArray(conn, result)
 			logger.Info("LRANGE", zap.String("key", key), zap.Int("start", start), zap.Int("stop", stop))
 
 		default:
@@ -318,3 +324,13 @@ func main() {
 //!Redis server back to response
 // $3\r\n         → "I'm sending bulk string of 3 bytes"
 // hey\r\n        → "the value = hey"
+
+
+// ! Lrange
+// *3\r\n       → array of 3 elements
+// $1\r\n       → first element 1 byte
+// a\r\n
+// $1\r\n       → second element 1 byte
+// b\r\n
+// $1\r\n       → third element 1 byte
+// c\r\n
