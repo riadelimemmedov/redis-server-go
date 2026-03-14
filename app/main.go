@@ -67,6 +67,16 @@ func writeArray(conn net.Conn, elements []string) {
 	}
 }
 
+func resolveIndex(index, length int) int {
+	if index < 0 {
+		index = length + index // convert negative to positive
+	}
+	if index < 0 {
+		index = 0 // still negative means out of range → clamp to 0
+	}
+	return index
+}
+
 // parseRESP reads a full RESP command and returns slice of strings
 // e.g. ["ECHO", "hey"] or ["PING"]
 func parseRESP(reader *bufio.Reader) ([]string, error) {
@@ -264,6 +274,9 @@ func handleConnection(conn net.Conn) {
 
 			length := len(entry.list)
 
+			start = resolveIndex(start, length)
+			stop = resolveIndex(stop, length)
+
 			if start >= length {
 				mu.RUnlock()
 				writeArray(conn, []string{})
@@ -324,7 +337,6 @@ func main() {
 //!Redis server back to response
 // $3\r\n         → "I'm sending bulk string of 3 bytes"
 // hey\r\n        → "the value = hey"
-
 
 // ! Lrange
 // *3\r\n       → array of 3 elements
