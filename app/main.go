@@ -380,7 +380,7 @@ func handleConnection(conn net.Conn) {
 			store[key] = entry
 			mu.Unlock()
 			logger.Info("LPOP", zap.String("key", key), zap.String("value", first))
-			writeSimpleString(conn, first)
+			writeBulkString(conn, first)
 
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
