@@ -375,12 +375,33 @@ func handleConnection(conn net.Conn) {
 				writeNullBulkString(conn)
 			}
 
-			first := entry.list[0]
-			entry.list = entry.list[1:]
+			if len(args) == 2 {
+				first := entry.list[0]
+				entry.list = entry.list[1:]
+				store[key] = entry
+				mu.Unlock()
+				logger.Info("LPOP", zap.String("key", key), zap.String("value", first))
+				writeBulkString(conn, first)
+				continue
+			}
+
+			count, err := strconv.Atoi(args[2])
+			if err != nil || count < 0 {
+				mu.Unlock()
+				writeError(conn, "invalid count")
+				continue
+			}
+
+			if count > len(entry.list) {
+				count = len(entry.list)
+			}
+
+			popped := entry.list[:count]
+			entry.list = entry.list[count:]
 			store[key] = entry
 			mu.Unlock()
-			logger.Info("LPOP", zap.String("key", key), zap.String("value", first))
-			writeBulkString(conn, first)
+			logger.Info("LPOP", zap.String("key", key), zap.Int("count", count))
+			writeArray(conn, popped)
 
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
