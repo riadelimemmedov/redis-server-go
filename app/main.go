@@ -338,6 +338,28 @@ func handleConnection(conn net.Conn) {
 			writeArray(conn, result)
 			logger.Info("LRANGE", zap.String("key", key), zap.Int("start", start), zap.Int("stop", stop))
 
+		case "LLEN":
+			if len(args) < 2 {
+				writeError(conn, "wrong number of arguments for 'llen' command")
+				continue
+			}
+
+			key := args[1]
+			mu.RLock()
+			entry, exists := store[key]
+			mu.RUnlock()
+			if !exists {
+				writeInteger(conn, 0)
+				continue
+			}
+
+			if entry.entryType != ListEntry {
+				writeError(conn, "WRONGTYPE Operation against a key holding the wrong kind of value")
+				continue
+			}
+			writeInteger(conn, len(entry.list))
+			logger.Info("LLEN", zap.String("key", key), zap.Int("length", len(entry.list)))
+
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
 		}
