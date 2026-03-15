@@ -77,6 +77,14 @@ func resolveIndex(index, length int) int {
 	return index
 }
 
+func reverse(elements []string) []string {
+	reversed := make([]string, len(elements))
+	for i, el := range elements {
+		reversed[len(elements)-1-i] = el
+	}
+	return reversed
+}
+
 // parseRESP reads a full RESP command and returns slice of strings
 // e.g. ["ECHO", "hey"] or ["PING"]
 func parseRESP(reader *bufio.Reader) ([]string, error) {
@@ -244,6 +252,37 @@ func handleConnection(conn net.Conn) {
 			store[key] = entry
 			mu.Unlock()
 			logger.Info("RPUSH", zap.String("key", key), zap.Int("length", len(entry.list)))
+			writeInteger(conn, len(entry.list))
+
+		case "LPUSH":
+			if len(args) < 3 {
+				writeError(conn, "wrong number of arguments for 'lpush' command")
+				continue
+			}
+
+			key := args[1]
+			elements := args[2:]
+
+			mu.Lock()
+			entry, exists := store[key]
+			if !exists {
+				entry = StoreEntry{
+					entryType: ListEntry,
+					list:      []string{},
+				}
+			}
+
+			if entry.entryType != ListEntry {
+				mu.Unlock()
+				writeError(conn, "WRONGTYPE Operation against a key holding the wrong kind of value")
+				continue
+			}
+
+			reversed := reverse(elements)
+			entry.list = append(reversed, entry.list...)
+			store[key] = entry
+			mu.Unlock()
+			logger.Info("LPUSH", zap.String("key", key), zap.Int("length", len(entry.list)))
 			writeInteger(conn, len(entry.list))
 
 		case "LRANGE":
