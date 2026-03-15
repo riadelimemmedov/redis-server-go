@@ -360,6 +360,28 @@ func handleConnection(conn net.Conn) {
 			writeInteger(conn, len(entry.list))
 			logger.Info("LLEN", zap.String("key", key), zap.Int("length", len(entry.list)))
 
+		case "LPOP":
+			if len(args) < 2 {
+				writeError(conn, "wrong number of arguments for 'lpop' command")
+				continue
+			}
+
+			key := args[1]
+			mu.Lock()
+			entry, exists := store[key]
+
+			if !exists || entry.entryType != ListEntry || len(entry.list) == 0 {
+				mu.Unlock()
+				writeNullBulkString(conn)
+			}
+
+			first := entry.list[0]
+			entry.list = entry.list[1:]
+			store[key] = entry
+			mu.Unlock()
+			logger.Info("LPOP", zap.String("key", key), zap.String("value", first))
+			writeSimpleString(conn, first)
+
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
 		}
