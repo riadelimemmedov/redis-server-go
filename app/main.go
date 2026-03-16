@@ -27,9 +27,17 @@ type StoreEntry struct {
 	expiresAt time.Time
 }
 
+type Waiter struct {
+	key string
+	ch  chan string
+}
+
 var logger *zap.Logger
 var store = make(map[string]StoreEntry)
 var mu sync.RWMutex
+
+var waiters = make(map[string][]*Waiter)
+var waitersMu sync.Mutex
 
 func initLogger() *zap.Logger {
 	l, err := zap.NewProduction()
@@ -83,6 +91,20 @@ func reverse(elements []string) []string {
 		reversed[len(elements)-1-i] = el
 	}
 	return reversed
+}
+
+func notifyWaiter(key string, val string) bool {
+	waitersMu.Lock()
+	defer waitersMu.Unlock()
+
+	ws, ok := waiters[key]
+	if !ok || len(ws) == 0 {
+		return false
+	}
+
+	waiters[key] = ws[1:]
+	ws[0].ch <- val
+	return true
 }
 
 // parseRESP reads a full RESP command and returns slice of strings
@@ -251,6 +273,10 @@ func handleConnection(conn net.Conn) {
 			entry.list = append(entry.list, elements...)
 			store[key] = entry
 			mu.Unlock()
+
+			// notify oldest waiter with first new element
+			notifyWaiter(key, elements[0])
+
 			logger.Info("RPUSH", zap.String("key", key), zap.Int("length", len(entry.list)))
 			writeInteger(conn, len(entry.list))
 
@@ -402,6 +428,37 @@ func handleConnection(conn net.Conn) {
 			mu.Unlock()
 			logger.Info("LPOP", zap.String("key", key), zap.Int("count", count))
 			writeArray(conn, popped)
+
+		case "BLPOP":
+			if len(args) < 3 {
+				writeError(conn, "wrong number of arguments for 'blpop' command")
+				continue
+			}
+
+			key := args[1]
+
+			// list has elements → pop immediately
+			mu.Lock()
+			entry, exists := store[key]
+			if exists && entry.entryType == ListEntry && len(entry.list) > 0 {
+				val := entry.list[0]
+				entry.list = entry.list[1:]
+				store[key] = entry
+				mu.Unlock()
+				writeArray(conn, []string{key, val})
+			}
+			mu.Unlock()
+
+			// list empty → block and wait
+			waiter := &Waiter{key: key, ch: make(chan string, 1)}
+			waitersMu.Lock()
+			waiters[key] = append(waiters[key], waiter)
+			waitersMu.Unlock()
+
+			logger.Info("BLPOP blocking", zap.String("key", key))
+			val := <-waiter.ch
+			writeArray(conn, []string{key, val})
+			logger.Info("BLPOP unblocked", zap.String("key", key), zap.String("value", val))
 
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
