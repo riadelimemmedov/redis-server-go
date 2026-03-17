@@ -494,6 +494,32 @@ func handleConnection(conn net.Conn) {
 					logger.Info("BLPOP timeout", zap.String("key", key))
 				}
 			}
+		case "TYPE":
+			if len(args) < 2 {
+				writeError(conn, "wrong number of arguments for 'type' command")
+				continue
+			}
+
+			key := args[1]
+			mu.RLock()
+			entry, exists := store[key]
+			mu.RUnlock()
+
+			if !exists {
+				writeSimpleString(conn, "none")
+				continue
+			}
+
+			switch entry.entryType {
+			case StringEntry:
+				writeSimpleString(conn, "string")
+			case ListEntry:
+				writeSimpleString(conn, "list")
+			default:
+				writeSimpleString(conn, "none")
+			}
+			logger.Info("TYPE", zap.String("key", key), zap.String("type", string(entry.entryType)))
+
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
 		}
