@@ -436,6 +436,11 @@ func handleConnection(conn net.Conn) {
 			}
 
 			key := args[1]
+			timeout, err := strconv.ParseFloat(args[2], 64)
+			if err != nil {
+				writeError(conn, "invalid timeout")
+				continue
+			}
 
 			// list has elements → pop immediately
 			mu.Lock()
@@ -456,10 +461,35 @@ func handleConnection(conn net.Conn) {
 			waitersMu.Unlock()
 
 			logger.Info("BLPOP blocking", zap.String("key", key))
-			val := <-waiter.ch
-			writeArray(conn, []string{key, val})
-			logger.Info("BLPOP unblocked", zap.String("key", key), zap.String("value", val))
 
+			if timeout == 0 {
+				//block forever
+				val := <-waiter.ch
+				writeArray(conn, []string{key, val})
+				logger.Info("BLPOP unblocked", zap.String("key", key), zap.String("value", val))
+			} else {
+				//block with timeout
+				duration := time.Duration(timeout * float64(time.Second))
+				select {
+				case val := <-waiter.ch:
+					//element arrived before timeout
+					writeArray(conn, []string{key, val})
+					logger.Info("BLPOP unblocked", zap.String("key", key), zap.String("value", val))
+				case <-time.After(duration):
+					//timeout expired, remove waiter
+					waitersMu.Lock()
+					ws := waiters[key]
+					for i, w := range ws {
+						if w == waiter {
+							waiters[key] = append(ws[:i], ws[i+1:]...)
+							break
+						}
+					}
+					waitersMu.Unlock()
+					writeNullBulkString(conn)
+					logger.Info("BLPOP timeout", zap.String("key", key))
+				}
+			}
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
 		}
