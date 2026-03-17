@@ -60,6 +60,10 @@ func writeNullBulkString(conn net.Conn) {
 	fmt.Fprintf(conn, "$-1\r\n")
 }
 
+func writeNullArray(conn net.Conn) {
+	fmt.Fprintf(conn, "*-1\r\n")
+}
+
 func writeError(conn net.Conn, msg string) {
 	fmt.Fprintf(conn, "-ERR %s\r\n", msg)
 }
@@ -486,7 +490,7 @@ func handleConnection(conn net.Conn) {
 						}
 					}
 					waitersMu.Unlock()
-					writeNullBulkString(conn)
+					writeNullArray(conn)
 					logger.Info("BLPOP timeout", zap.String("key", key))
 				}
 			}
