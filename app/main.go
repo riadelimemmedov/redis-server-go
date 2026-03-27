@@ -18,12 +18,19 @@ type EntryType string
 const (
 	StringEntry EntryType = "string"
 	ListEntry   EntryType = "list"
+	StreamEntry EntryType = "stream"
 )
+
+type StreamData struct {
+	id     string
+	fields map[string]string
+}
 
 type StoreEntry struct {
 	entryType EntryType
 	value     string
 	list      []string
+	stream    []StreamData
 	expiresAt time.Time
 }
 
@@ -515,10 +522,62 @@ func handleConnection(conn net.Conn) {
 				writeSimpleString(conn, "string")
 			case ListEntry:
 				writeSimpleString(conn, "list")
+			case StreamEntry:
+				writeSimpleString(conn, "stream")
 			default:
 				writeSimpleString(conn, "none")
 			}
 			logger.Info("TYPE", zap.String("key", key), zap.String("type", string(entry.entryType)))
+
+		case "XADD":
+			if len(args) < 4 {
+				writeError(conn, "wrong number of arguments for 'xadd' command")
+				continue
+			}
+			key := args[1]
+			id := args[2]
+			fieldArgs := args[3:]
+
+			if len(fieldArgs)%2 != 0 {
+				writeError(conn, "wrong number of arguments for 'xadd' command")
+				continue
+			}
+
+			fields := make(map[string]string)
+			for i := 0; i < len(fieldArgs); i += 2 {
+				fields[fieldArgs[i]] = fields[fieldArgs[i+1]]
+			}
+
+			mu.Lock()
+			storeEntry, exists := store[key]
+			if !exists {
+				storeEntry = StoreEntry{
+					entryType: StreamEntry,
+					stream:    []StreamData{},
+				}
+			}
+
+			if storeEntry.entryType != StreamEntry {
+				mu.Unlock()
+				writeError(conn, "WRONGTYPE Operation against a key holding the wrong kind of value")
+				continue
+			}
+
+			// append new entry to stream slice
+			storeEntry.stream = append(storeEntry.stream, StreamData{
+				id:     id,
+				fields: fields,
+			})
+			store[key] = storeEntry
+			mu.Unlock()
+
+			logger.Info("XADD",
+				zap.String("key", key),
+				zap.String("id", id),
+				zap.Int("fields", len(fields)),
+			)
+
+			writeBulkString(conn, id)
 
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
