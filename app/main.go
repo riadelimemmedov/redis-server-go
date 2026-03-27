@@ -144,6 +144,27 @@ func notifyWaiter(key string, val string) bool {
 	return true
 }
 
+func generateSeq(ms int64, stream []StreamData) int64 {
+	if len(stream) == 0 {
+		if ms == 0 {
+			return 1
+		}
+		return 0
+	}
+
+	last := stream[len(stream)-1]
+	lastMS, lastSeq, _ := parseID(last.id)
+
+	if ms == lastMS {
+		return lastSeq + 1
+	}
+
+	if ms == 0 {
+		return 1
+	}
+	return 0
+}
+
 // parseRESP reads a full RESP command and returns slice of strings
 // e.g. ["ECHO", "hey"] or ["PING"]
 func parseRESP(reader *bufio.Reader) ([]string, error) {
@@ -561,23 +582,11 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 			key := args[1]
-			id := args[2]
+			rawID := args[2]
 			fieldArgs := args[3:]
 
 			if len(fieldArgs)%2 != 0 {
 				writeError(conn, "wrong number of arguments for 'xadd' command")
-				continue
-			}
-
-			//parse new entry id
-			newMS, newSeq, err := parseID(id)
-			if err != nil {
-				writeError(conn, "invalid id format")
-				continue
-			}
-
-			if newMS == 0 && newSeq == 0 {
-				writeError(conn, "The ID specified in XADD must be greater than 0-0")
 				continue
 			}
 
@@ -601,14 +610,44 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 
-			if len(storeEntry.stream) > 0 {
-				last := storeEntry.stream[len(storeEntry.stream)-1]
-				lastMS, lastSeq, _ := parseID(last.id)
-
-				if !isIDGreater(newMS, newSeq, lastMS, lastSeq) {
-					mu.Unlock()
-					writeError(conn, "The ID specified in XADD is equal or smaller than the target stream top item")
+			var id string
+			parts := strings.Split(rawID, "-")
+			if len(parts) != 2 {
+				mu.Unlock()
+				writeError(conn, "invalid ID format")
+				continue
+			}
+			ms, err := strconv.ParseInt(parts[0], 10, 64)
+			if err != nil {
+				mu.Unlock()
+				writeError(conn, "invalid ID format")
+				continue
+			}
+			if parts[1] == "*" {
+				seq := generateSeq(ms, storeEntry.stream)
+				id = fmt.Sprintf("%d-%d", ms, seq)
+			} else {
+				id = rawID
+				newMS, newSeq, err := parseID(id)
+				if err != nil {
+					writeError(conn, "invalid id format")
 					continue
+				}
+
+				if newMS == 0 && newSeq == 0 {
+					writeError(conn, "The ID specified in XADD must be greater than 0-0")
+					continue
+				}
+
+				if len(storeEntry.stream) > 0 {
+					last := storeEntry.stream[len(storeEntry.stream)-1]
+					lastMS, lastSeq, _ := parseID(last.id)
+
+					if !isIDGreater(newMS, newSeq, lastMS, lastSeq) {
+						mu.Unlock()
+						writeError(conn, "The ID specified in XADD is equal or smaller than the target stream top item")
+						continue
+					}
 				}
 			}
 
