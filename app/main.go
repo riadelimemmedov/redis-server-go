@@ -86,6 +86,32 @@ func writeArray(conn net.Conn, elements []string) {
 	}
 }
 
+func parseID(id string) (int64, int64, error) {
+	parts := strings.Split(id, "-")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("invalid ID format")
+	}
+	ms, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid milliseconds")
+	}
+	seq, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid sequence")
+	}
+	return ms, seq, nil
+}
+
+func isIDGreater(newMS, newSeq, lastMS, lastSeq int64) bool {
+	if newMS > lastMS {
+		return true
+	}
+	if newMS == lastMS && newSeq > lastSeq {
+		return true
+	}
+	return false
+}
+
 func resolveIndex(index, length int) int {
 	if index < 0 {
 		index = length + index // convert negative to positive
@@ -543,6 +569,18 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 
+			//parse new entry id
+			newMS, newSeq, err := parseID(id)
+			if err != nil {
+				writeError(conn, "invalid id format")
+				continue
+			}
+
+			if newMS == 0 && newSeq == 0 {
+				writeError(conn, "The ID specified in XADD must be greater than 0-0")
+				continue
+			}
+
 			fields := make(map[string]string)
 			for i := 0; i < len(fieldArgs); i += 2 {
 				fields[fieldArgs[i]] = fields[fieldArgs[i+1]]
@@ -561,6 +599,17 @@ func handleConnection(conn net.Conn) {
 				mu.Unlock()
 				writeError(conn, "WRONGTYPE Operation against a key holding the wrong kind of value")
 				continue
+			}
+
+			if len(storeEntry.stream) > 0 {
+				last := storeEntry.stream[len(storeEntry.stream)-1]
+				lastMS, lastSeq, _ := parseID(last.id)
+
+				if !isIDGreater(newMS, newSeq, lastMS, lastSeq) {
+					mu.Unlock()
+					writeError(conn, "The ID specified in XADD is equal or smaller than the target stream top item")
+					continue
+				}
 			}
 
 			// append new entry to stream slice
