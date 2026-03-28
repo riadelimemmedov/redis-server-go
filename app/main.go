@@ -111,6 +111,16 @@ func writeStreamEntries(conn net.Conn, entries []StreamData) {
 	}
 }
 
+func writeXReadResponse(conn net.Conn, key string, entries []StreamData) {
+	// outer array = 1 stream
+	fmt.Fprintf(conn, "*1\r\n")
+	// each stream = array of 2: [key, entries_array]
+	fmt.Fprintf(conn, "*2\r\n")
+	writeBulkString(conn, key)
+	// write entries same as XRANGE
+	writeStreamEntries(conn, entries)
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 func resolveIndex(index, length int) int {
@@ -679,6 +689,62 @@ func handleConnection(conn net.Conn) {
 			writeStreamEntries(conn, results)
 			logger.Info("XRANGE",
 				zap.String("key", key),
+				zap.Int("results", len(results)),
+			)
+		case "XREAD":
+			if len(args) < 4 {
+				writeError(conn, "wrong number of arguments for 'xread' command")
+				continue
+			}
+
+			if strings.ToUpper(args[1]) != "STREAMS" {
+				writeError(conn, "syntax error")
+				continue
+			}
+
+			key := args[2]
+			id := args[3]
+
+			if !strings.Contains(id, "-") {
+				id = id + "-0"
+			}
+
+			idMS, idSEQ, _ := parseID(id)
+			if err != nil {
+				writeError(conn, "invalid ID format")
+				continue
+			}
+
+			mu.RLock()
+			storeEntry, exists := store[key]
+			mu.RUnlock()
+
+			if !exists || storeEntry.entryType != StreamEntry {
+				writeNullArray(conn)
+				continue
+			}
+
+			var results []StreamData
+
+			for _, entry := range storeEntry.stream {
+				entryMS, entrySeq, _ := parseID(entry.id)
+
+				isGreater := entryMS > idMS || (entryMS == idMS && entrySeq > idSEQ)
+
+				if isGreater {
+					results = append(results, entry)
+				}
+			}
+
+			if len(results) == 0 {
+				writeNullArray(conn)
+				continue
+			}
+
+			writeXReadResponse(conn, key, results)
+			logger.Info("XREAD",
+				zap.String("key", key),
+				zap.String("from_id", id),
 				zap.Int("results", len(results)),
 			)
 
