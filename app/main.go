@@ -650,7 +650,7 @@ func handleConnection(conn net.Conn) {
 				start = start + "-0"
 			}
 
-			if !strings.Contains(end, "+") {
+			if !strings.Contains(end, "-") {
 				end = end + "-9999999999999"
 			}
 
