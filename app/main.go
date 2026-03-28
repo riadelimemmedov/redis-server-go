@@ -93,6 +93,24 @@ func writeArray(conn net.Conn, elements []string) {
 	}
 }
 
+func writeEmptyArray(conn net.Conn) {
+	fmt.Fprintf(conn, "*0\r\n")
+}
+
+func writeStreamEntries(conn net.Conn, entries []StreamData) {
+	fmt.Fprintf(conn, "*%d\r\n", len(entries))
+	for _, entry := range entries {
+		fmt.Fprintf(conn, "*2\r\n")
+		writeBulkString(conn, entry.id)
+
+		fmt.Fprintf(conn, "*%d\r\n", len(entry.fields)*2)
+		for k, v := range entry.fields {
+			writeBulkString(conn, k)
+			writeBulkString(conn, v)
+		}
+	}
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 func resolveIndex(index, length int) int {
@@ -609,6 +627,60 @@ func handleConnection(conn net.Conn) {
 				zap.Int("fields", len(fields)),
 			)
 			writeBulkString(conn, id)
+
+		case "XRANGE":
+			if len(args) < 4 {
+				writeError(conn, "wrong number of arguments for 'xrange' command")
+				continue
+			}
+
+			key := args[1]
+			start := args[2]
+			end := args[3]
+
+			if start == "-" {
+				start = "0-0"
+			}
+
+			if end == "+" {
+				end = "9999999999999-9999999999999"
+			}
+
+			if !strings.Contains(start, "-") {
+				start = start + "-0"
+			}
+
+			if !strings.Contains(end, "+") {
+				end = end + "-9999999999999"
+			}
+
+			mu.RLock()
+			storeEntry, exists := store[key]
+			mu.RUnlock()
+
+			if !exists || storeEntry.entryType != StreamEntry {
+				writeEmptyArray(conn)
+				continue
+			}
+
+			var results []StreamData
+			for _, entry := range storeEntry.stream {
+				startMS, startSeq, _ := parseID(start)
+				endMS, endSeq, _ := parseID(end)
+				entryMS, entrySeq, _ := parseID(entry.id)
+
+				afterStart := entryMS > startMS || (entryMS == startMS && entrySeq >= startSeq)
+				beforeEnd := entryMS < endMS || (entryMS == endMS && entrySeq <= endSeq)
+
+				if afterStart && beforeEnd {
+					results = append(results, entry)
+				}
+			}
+			writeStreamEntries(conn, results)
+			logger.Info("XRANGE",
+				zap.String("key", key),
+				zap.Int("results", len(results)),
+			)
 
 		default:
 			writeError(conn, fmt.Sprintf("unknown command '%s'", command))
