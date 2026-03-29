@@ -111,14 +111,13 @@ func writeStreamEntries(conn net.Conn, entries []StreamData) {
 	}
 }
 
-func writeXReadResponse(conn net.Conn, key string, entries []StreamData) {
-	// outer array = 1 stream
-	fmt.Fprintf(conn, "*1\r\n")
-	// each stream = array of 2: [key, entries_array]
-	fmt.Fprintf(conn, "*2\r\n")
-	writeBulkString(conn, key)
-	// write entries same as XRANGE
-	writeStreamEntries(conn, entries)
+func writeXReadResponse(conn net.Conn, keys []string, results [][]StreamData) {
+	fmt.Fprintf(conn, "*%d\r\n", len(keys))
+	for i, key := range keys {
+		fmt.Fprintf(conn, "*2\r\n")
+		writeBulkString(conn, key)
+		writeStreamEntries(conn, results[i])
+	}
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -702,50 +701,64 @@ func handleConnection(conn net.Conn) {
 				continue
 			}
 
-			key := args[2]
-			id := args[3]
-
-			if !strings.Contains(id, "-") {
-				id = id + "-0"
-			}
-
-			idMS, idSEQ, _ := parseID(id)
-			if err != nil {
-				writeError(conn, "invalid ID format")
+			remaining := args[2:]
+			if len(remaining)%2 != 0 {
+				writeError(conn, "syntax error")
 				continue
 			}
+
+			half := len(remaining) / 2
+			keys := remaining[:half]
+			ids := remaining[half:]
+
+			// collect results per stream
+			var streamResults [][]StreamData
+			hasResults := false
 
 			mu.RLock()
-			storeEntry, exists := store[key]
+			for i, key := range keys {
+				id := ids[i]
+
+				if !strings.Contains(id, "-") {
+					id = id + "-0"
+					continue
+				}
+
+				idMS, idSeq, _ := parseID(id)
+
+				storeEntry, exists := store[key]
+				if !exists || storeEntry.entryType != StreamEntry {
+					streamResults = append(streamResults, []StreamData{})
+					continue
+				}
+
+				// collect entries strictly greater than id
+				var result []StreamData
+				for _, entry := range storeEntry.stream {
+					entryMS, entrySeq, _ := parseID(entry.id)
+					isGreater := entryMS > idMS || (entryMS == idMS || entrySeq > idSeq)
+					if isGreater {
+						result = append(result, entry)
+					}
+				}
+
+				if len(result) > 0 {
+					hasResults = true
+				}
+
+				streamResults = append(streamResults, result)
+			}
+
 			mu.RUnlock()
 
-			if !exists || storeEntry.entryType != StreamEntry {
+			if !hasResults {
 				writeNullArray(conn)
-				continue
 			}
 
-			var results []StreamData
-
-			for _, entry := range storeEntry.stream {
-				entryMS, entrySeq, _ := parseID(entry.id)
-
-				isGreater := entryMS > idMS || (entryMS == idMS && entrySeq > idSEQ)
-
-				if isGreater {
-					results = append(results, entry)
-				}
-			}
-
-			if len(results) == 0 {
-				writeNullArray(conn)
-				continue
-			}
-
-			writeXReadResponse(conn, key, results)
+			writeXReadResponse(conn, keys, streamResults)
 			logger.Info("XREAD",
-				zap.String("key", key),
-				zap.String("from_id", id),
-				zap.Int("results", len(results)),
+				zap.Strings("keys", keys),
+				zap.Int("streams", len(keys)),
 			)
 
 		default:
